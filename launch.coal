@@ -1,0 +1,166 @@
+// What both versions of the launcher share: the resolutions, the saved choice, the computer and the start.
+// The low resolution comes from gamescope, which Flatpak already puts into Sober's sandbox.
+<- os { Folder }
+<- run { Run }
+<- text { Line, find }
+
+widths = [1920, 1600, 1280, 1024, 960, 800, 640]
+heights = [1080, 900, 720, 768, 540, 600, 480]
+choices = 7
+
+gamescope = "/usr/lib/extensions/vulkan/gamescope/bin/gamescope"
+
+// Checks first, then lets go of Roblox, so it stays open when the terminal is closed.
+// The processor gets full power while Roblox runs, afterwards the old power mode comes back by itself.
+starter = "flatpak info org.vinegarhq.Sober >/dev/null 2>&1 || exit 3; flatpak ps --columns=application | grep -q org.vinegarhq.Sober && exit 4; [ \"$1\" = plain ] || flatpak info org.freedesktop.Platform.VulkanLayer.gamescope >/dev/null 2>&1 || exit 5; shift; command -v powerprofilesctl >/dev/null && set -- powerprofilesctl launch -p performance -r Drunk -- \"$@\"; setsid -f \"$@\" >\"${XDG_CACHE_HOME:-$HOME/.cache}/drunk.log\" 2>&1 </dev/null"
+
+// How many of the screen's pixels are left, in percent
+share <- (w:u64, h:u64, screen_w:u64, screen_h:u64) = (w * h * 100 + screen_w * screen_h / 2) / (screen_w * screen_h)
+
+shape <- (w:u64, h:u64) -> t:text {
+    w * 9 == h * 16 ? "16:9" ! w * 3 == h * 4 ? "4:3" ! "" -> t
+}
+
+// The number that starts at the first digit
+first_number <- text -> n:u64 {
+    +sum = 0
+    +seen = false
+    *b : text {
+        ? b >= '0' and b <= '9' {
+            sum * 10 + b - '0' -> sum
+            true -> seen
+        } ! ? seen { leave }
+    }
+    sum -> n
+}
+
+#Reader(file) {
+    +bytes:u8[4096] = 0
+    +got:u64 = 0
+    read <- { file -> bytes -> got }
+    all -> t:text { bytes[0..got] -> t }
+}
+
+#Writer(file) <- text { text -> file }
+
+// What was chosen last time, in ~/.config/drunk
+#Saved(linux) {
+    +path = Line[600]()
+    ready <- {
+        -> path.clear
+        *i : linux.env_count {
+            +v = linux.env[i]
+            ? v.length > 5 and v.length < 500 { ? v[0..5] == "HOME=" { v[5..] -> path } }
+        }
+        "/.config/drunk" -> path
+    }
+    load -> n:u64 {
+        -> ready
+        +file = Reader(linux @ path.all)
+        -> file.read
+        file.all -> first_number -> n
+    }
+    save <- n:u64 {
+        -> ready
+        +file = Writer(linux @ path.all)
+        +line = Line[24]()
+        "\(n)\n" -> line
+        line.all -> file
+    }
+}
+
+// How big the screen is and how much memory is free
+#Computer(linux) {
+    +wide:u64 = 1920
+    +high:u64 = 1080
+
+    measure <- {
+        +folder = Folder(linux)
+        "/sys/class/drm" -> folder.open
+        * folder.next {
+            +path = Line[300]()
+            "/sys/class/drm/" -> path
+            folder.name -> path
+            "/modes" -> path
+            +file = Reader(linux @ path.all) ! { next }
+            -> file.read
+            +mode = file.all
+            ? mode.length < 7 { next }
+            +x = (mode, "x") -> find ! { next }
+            mode[0..x] -> first_number -> wide
+            mode[x + 1..] -> first_number -> high
+            ? wide > 0 and high > 0 { leave }
+        }
+    }
+    // A line of what Linux says about its memory, in MB
+    about <- name:text -> n:u64 {
+        +file = Reader(linux @ "/proc/meminfo")
+        -> file.read
+        +at = (file.all, name) -> find
+        +all = file.all
+        (all[at..] -> first_number) / 1024 -> n
+    }
+    free_mb -> n:u64 { "MemAvailable:" -> about -> n }
+    swap_mb -> n:u64 { ("SwapTotal:" -> about) - ("SwapFree:" -> about) -> n }
+    w -> n:u64 { wide -> n }
+    h -> n:u64 { high -> n }
+}
+
+// Starts Roblox and answers 0, or what went wrong
+#Launch(linux) {
+    +run = Run(linux)
+    go <- (w:u64, h:u64, screen_w:u64, screen_h:u64, bars:bool, sharp:bool) -> status:u64 {
+        -> run.clear
+        // The full resolution needs no gamescope, so nothing stands between Roblox and the screen
+        +plain = w == screen_w and h == screen_h
+        "sh" -> run
+        "-c" -> run
+        starter -> run
+        "sh" -> run
+        plain ? "plain" ! "scaled" -> run
+        "flatpak" -> run
+        "run" -> run
+        ? plain { "org.vinegarhq.Sober" -> run }
+        ! {
+            +number = Line[8]()
+            +command = Line[100]()
+            "--command=\(gamescope)" -> command
+            command.all -> run
+            "org.vinegarhq.Sober" -> run
+            "-W" -> run
+            "\(screen_w)" -> number
+            number.all -> run
+            -> number.clear
+            "-H" -> run
+            "\(screen_h)" -> number
+            number.all -> run
+            -> number.clear
+            "-w" -> run
+            "\(w)" -> number
+            number.all -> run
+            -> number.clear
+            "-h" -> run
+            "\(h)" -> number
+            number.all -> run
+            "-S" -> run
+            bars ? "fit" ! "stretch" -> run
+            "-F" -> run
+            sharp ? "fsr" ! "linear" -> run
+            "-f" -> run
+            "--" -> run
+            "sober" -> run
+        }
+        run.go -> status
+    }
+}
+
+problem <- status:u64 -> t:text {
+    status == 3 ? "Sober is not installed." ! status == 4 ? "Sober is already open. Close it first." ! status == 5 ? "gamescope is missing in Flatpak." ! "Roblox could not be started." -> t
+}
+
+test "pixels" {
+    must ((1280, 720, 1920, 1080) -> share) == 44
+    must ((960, 540, 1920, 1080) -> share) == 25
+    must ((1024, 768) -> shape) == "4:3"
+    must ("MemAvailable:   2048 kB" -> first_number) == 2048
+}

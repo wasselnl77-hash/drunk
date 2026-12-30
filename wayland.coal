@@ -1,0 +1,387 @@
+// A window on a Wayland desktop, without any other library: it talks to the desktop over its socket
+// and hands its pixels over in shared memory. +w = Window[size](linux, wide, high), "title" -> w.open, draw, -> w.show, w.wait.
+
+nothing = 0
+moved = 1
+pressed = 2
+key = 3
+closed = 4
+
+#Window[size](linux, wide:u64, high:u64) {
+    +pixels:u32[size] = 0
+    +picture:u64 = 0
+    +fd:u64 = 0
+    +out:u8[4096] = 0
+    +used:u64 = 0
+    +begun:u64 = 0
+    +in:u8[16384] = 0
+    +from:u64 = 0
+    +to:u64 = 0
+    // What a file travels in
+    +parcel:u8[128] = 0
+    +ids:u64 = 1
+    +registry:u64 = 0
+    +compositor:u64 = 0
+    +shm:u64 = 0
+    +wm:u64 = 0
+    +seat:u64 = 0
+    +decorations:u64 = 0
+    +shapes:u64 = 0
+    +buffer:u64 = 0
+    +surface:u64 = 0
+    +xdg:u64 = 0
+    +top:u64 = 0
+    +pointer:u64 = 0
+    +keyboard:u64 = 0
+    +cursor:u64 = 0
+    +callback:u64 = 0
+    +answered = false
+    +ready = false
+    +serial:u64 = 0
+    +hand:u64 = 0
+    +mouse_x:u64 = 0
+    +mouse_y:u64 = 0
+    +code:u64 = 0
+
+    // Writing messages
+    put <- n:u64 {
+        ? used + 4 > 4096 { fail "too much for the desktop at once" }
+        *i : 4 { n >> (i * 8) & 255 -> u8 -> out[used + i] }
+        used + 4 -> used
+    }
+    put_text <- text {
+        text.length + 1 -> put
+        ? used + text.length + 4 > 4096 { fail "too much for the desktop at once" }
+        text -> out[used..]
+        used + text.length -> used
+        0 -> out[used]
+        used + 1 -> used
+        * used % 4 != 0 {
+            0 -> out[used]
+            used + 1 -> used
+        }
+    }
+    begin <- (object:u64, what:u64) {
+        used -> begun
+        object -> put
+        what -> put
+    }
+    end <- {
+        +long = used - begun
+        long & 255 -> u8 -> out[begun + 6]
+        long >> 8 -> u8 -> out[begun + 7]
+    }
+    new_id -> n:u64 {
+        ids + 1 -> ids
+        ids -> n
+    }
+    send <- {
+        +at = 0
+        * at < used {
+            +n = (1, fd, out[at..used], used - at) -> linux.call
+            ? n <= 0 { fail "the desktop has gone" }
+            at + (n -> u64) -> at
+        }
+        0 -> used
+    }
+    long_in_parcel <- (at:u64, n:u64) { *i : 8 { n >> (i * 8) & 255 -> u8 -> parcel[at + i] } }
+    // Sends what is waiting together with an open file
+    send_file <- file:u64 {
+        *i : 128 { 0 -> parcel[i] }
+        (16, parcel[56..].address) -> long_in_parcel
+        (24, 1) -> long_in_parcel
+        (32, parcel[72..].address) -> long_in_parcel
+        (40, 24) -> long_in_parcel
+        (56, out[0..].address) -> long_in_parcel
+        (64, used) -> long_in_parcel
+        (72, 20) -> long_in_parcel
+        (80, 1 + (1 << 32)) -> long_in_parcel
+        (88, file) -> long_in_parcel
+        +n = (46, fd, parcel[0..], 0) -> linux.call
+        ? n != (used -> i64) { fail "the desktop did not take the picture" }
+        0 -> used
+    }
+
+    // Reading messages
+    get <- at:u64 -> n:u64 {
+        in[at] + ((in[at + 1] -> u64) << 8) + ((in[at + 2] -> u64) << 16) + ((in[at + 3] -> u64) << 24) -> n
+    }
+    receive <- {
+        // What is left of the last message moves to the front
+        +rest = to - from
+        *i : rest { in[from + i] -> in[i] }
+        0 -> from
+        rest -> to
+        +n = (0, fd, in[to..], 16384 - to) -> linux.call
+        ? n <= 0 { fail "the desktop has closed the connection" }
+        to + (n -> u64) -> to
+    }
+    // Positions come in 256ths, and can be a little outside
+    place <- n:u64 -> r:u64 { n >= 0x80000000 ? 0 ! n / 256 -> r }
+
+    bind <- (name:u64, what:text, version:u64) -> id:u64 {
+        +fresh = new_id
+        (registry, 0) -> begin
+        name -> put
+        what -> put_text
+        version -> put
+        fresh -> put
+        -> end
+        fresh -> id
+    }
+    offer <- at:u64 {
+        +name = at + 8 -> get
+        +long = at + 12 -> get
+        ? long < 1 or long > 200 { done }
+        +what = in[at + 16..at + 15 + long]
+        ? what == "wl_compositor" { (name, "wl_compositor", 4) -> bind -> compositor }
+        ! ? what == "wl_shm" { (name, "wl_shm", 1) -> bind -> shm }
+        ! ? what == "xdg_wm_base" { (name, "xdg_wm_base", 1) -> bind -> wm }
+        ! ? what == "wl_seat" and seat == 0 { (name, "wl_seat", 5) -> bind -> seat }
+        ! ? what == "zxdg_decoration_manager_v1" { (name, "zxdg_decoration_manager_v1", 1) -> bind -> decorations }
+        ! ? what == "wp_cursor_shape_manager_v1" { (name, "wp_cursor_shape_manager_v1", 1) -> bind -> shapes }
+    }
+    // An arrow, or a hand over things to click
+    show_hand <- yes:bool {
+        +want = yes ? 4 ! 1
+        ? cursor == 0 or want == hand { done }
+        want -> hand
+        (cursor, 1) -> begin
+        serial -> put
+        want -> put
+        -> end
+        -> send
+    }
+    // One message, and what it means for the program
+    take -> what_now:u64 {
+        nothing -> what_now
+        * {
+            ? to - from >= 8 { ? to - from >= (from + 4 -> get) >> 16 { leave } }
+            -> receive
+        }
+        +at = from
+        +who = at -> get
+        +head = at + 4 -> get
+        +what = head & 0xFFFF
+        ? head >> 16 < 8 { fail "the desktop said something strange" }
+        from + (head >> 16) -> from
+        ? who == 1 and what == 0 { fail "the desktop refused the window" }
+        ? who == registry and what == 0 { at -> offer }
+        ? who == callback { true -> answered }
+        ? who == wm and what == 0 {
+            (wm, 3) -> begin
+            (at + 8 -> get) -> put
+            -> end
+            -> send
+        }
+        ? who == xdg and what == 0 and xdg != 0 {
+            (xdg, 4) -> begin
+            (at + 8 -> get) -> put
+            -> end
+            true -> ready
+        }
+        ? who == top and what == 1 and top != 0 { closed -> what_now }
+        ? who == pointer and pointer != 0 {
+            ? what == 0 {
+                at + 8 -> get -> serial
+                (at + 16 -> get) -> place -> mouse_x
+                (at + 20 -> get) -> place -> mouse_y
+                0 -> hand
+                false -> show_hand
+                moved -> what_now
+            }
+            ? what == 1 {
+                100000 -> mouse_x
+                100000 -> mouse_y
+                moved -> what_now
+            }
+            ? what == 2 {
+                (at + 12 -> get) -> place -> mouse_x
+                (at + 16 -> get) -> place -> mouse_y
+                moved -> what_now
+            }
+            ? what == 3 { ? (at + 16 -> get) == 272 and (at + 20 -> get) == 1 { pressed -> what_now } }
+        }
+        ? who == keyboard and what == 3 and keyboard != 0 {
+            ? (at + 20 -> get) == 1 {
+                at + 16 -> get -> code
+                key -> what_now
+            }
+        }
+    }
+    // Until the desktop has read everything so far
+    settle <- {
+        false -> answered
+        new_id -> callback
+        (1, 0) -> begin
+        callback -> put
+        -> end
+        -> send
+        * not answered { +w = take }
+    }
+    connect <- {
+        +address:u8[110] = 0
+        +folder:text = ""
+        +name:text = "wayland-0"
+        *i : linux.env_count {
+            +v = linux.env[i]
+            ? v.length > 16 { ? v[0..16] == "XDG_RUNTIME_DIR=" { v[16..] -> folder } }
+            ? v.length > 16 { ? v[0..16] == "WAYLAND_DISPLAY=" { v[16..] -> name } }
+        }
+        ? folder.length + name.length > 100 { fail "the way to the desktop is too long" }
+        1 -> address[0]
+        ? name[0] == '/' { name -> address[2..] }
+        ! {
+            folder -> address[2..]
+            '/' -> address[2 + folder.length]
+            name -> address[3 + folder.length..]
+        }
+        +s = (41, 1, 0x80001, 0) -> linux.call
+        ? s < 0 { fail "no way to talk to a desktop" }
+        s -> u64 -> fd
+        ? ((42, fd, address[0..], 110) -> linux.call) < 0 { fail "there is no Wayland desktop here" }
+    }
+    // Memory that the desktop sees too
+    share <- {
+        +bytes = wide * high * 4
+        +name:u8[8] = 0
+        "coal" -> name[0..]
+        ? wide * high > size { fail "this size of window does not fit" }
+        +m = (319, name[0..], 1) -> linux.call
+        ? m < 0 { fail "no memory to share" }
+        ? ((77, m, bytes) -> linux.call) != 0 { fail "no memory to share" }
+        m -> u64 -> picture
+        +pool = new_id
+        (shm, 0) -> begin
+        pool -> put
+        bytes -> put
+        -> end
+        picture -> send_file
+        new_id -> buffer
+        (pool, 0) -> begin
+        buffer -> put
+        0 -> put
+        wide -> put
+        high -> put
+        wide * 4 -> put
+        1 -> put
+        -> end
+    }
+    open <- (title:text, app:text) {
+        -> connect
+        new_id -> registry
+        (1, 1) -> begin
+        registry -> put
+        -> end
+        -> settle
+        ? compositor == 0 or shm == 0 or wm == 0 { fail "this desktop has no windows for us" }
+        -> share
+        new_id -> surface
+        (compositor, 0) -> begin
+        surface -> put
+        -> end
+        new_id -> xdg
+        (wm, 2) -> begin
+        xdg -> put
+        surface -> put
+        -> end
+        new_id -> top
+        (xdg, 1) -> begin
+        top -> put
+        -> end
+        (top, 2) -> begin
+        title -> put_text
+        -> end
+        (top, 3) -> begin
+        app -> put_text
+        -> end
+        // Biggest and smallest are the same, so it keeps its size
+        *i : 7..9 {
+            (top, i) -> begin
+            wide -> put
+            high -> put
+            -> end
+        }
+        ? decorations != 0 {
+            +frame = new_id
+            (decorations, 1) -> begin
+            frame -> put
+            top -> put
+            -> end
+            (frame, 1) -> begin
+            2 -> put
+            -> end
+        }
+        ? seat != 0 {
+            new_id -> pointer
+            (seat, 0) -> begin
+            pointer -> put
+            -> end
+            new_id -> keyboard
+            (seat, 1) -> begin
+            keyboard -> put
+            -> end
+            ? shapes != 0 {
+                new_id -> cursor
+                (shapes, 1) -> begin
+                cursor -> put
+                pointer -> put
+                -> end
+            }
+        }
+        (surface, 6) -> begin
+        -> end
+        -> send
+        * not ready { +w = take }
+    }
+    // Everything drawn so far appears
+    show <- {
+        +n = (18, picture, pixels, wide * high * 4, 0) -> linux.call
+        ? n != ((wide * high * 4) -> i64) { fail "the picture could not be handed over" }
+        (surface, 1) -> begin
+        buffer -> put
+        0 -> put
+        0 -> put
+        -> end
+        (surface, 9) -> begin
+        0 -> put
+        0 -> put
+        wide -> put
+        high -> put
+        -> end
+        (surface, 6) -> begin
+        -> end
+        -> send
+    }
+    // Sleeps until something happens: moved, pressed, key or closed
+    wait -> what:u64 {
+        nothing -> what
+        * {
+            take -> what
+            ? used > 0 { -> send }
+            ? what != nothing { leave }
+        }
+    }
+    x -> n:u64 { mouse_x -> n }
+    y -> n:u64 { mouse_y -> n }
+    key_code -> n:u64 { code -> n }
+
+    // Drawing
+    box <- (left:u64, up:u64, w:u64, h:u64, color:u32) {
+        ? left >= wide or up >= high { done }
+        +right = left + w < wide ? left + w ! wide
+        +down = up + h < high ? up + h ! high
+        *row : up..down { *i : left..right { color -> pixels[row * wide + i] } }
+    }
+    // Mixes a color in, 255 is all of it
+    mix <- (left:u64, up:u64, color:u32, much:u32) {
+        ? left >= wide or up >= high { done }
+        +i = up * wide + left
+        +old = pixels[i]
+        +less = 255 - much
+        +r = ((color >> 16 & 255) * much + (old >> 16 & 255) * less) / 255
+        +g = ((color >> 8 & 255) * much + (old >> 8 & 255) * less) / 255
+        +b = ((color & 255) * much + (old & 255) * less) / 255
+        r << 16 | g << 8 | b -> pixels[i]
+    }
+}

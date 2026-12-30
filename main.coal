@@ -1,0 +1,266 @@
+// Drunk, a launcher for Sober, in a window. Everything in it is drawn here, there is no toolkit below it.
+<- io { Out }
+<- math { down, larger }
+<- text { Line }
+<- wayland { Window, moved, pressed, key, closed }
+<- launch { Saved, Computer, Launch, problem, share, shape, widths, heights, choices }
+<- font { starts, lefts, tops, wides, highs, steps, alpha }
+
+wide = 896
+high = 496
+dots = 444416
+
+black = 0x000000
+white = 0xFFFFFF
+grey = 0x8C8C8C
+dark = 0x4A4A4A
+edge = 0x2E2E2E
+lit = 0x1A1A1A
+
+normal = 0
+small = 1
+big = 2
+
+list_x = 32
+list_w = 272
+top_y = 32
+row_h = 41
+view_x = 352
+view_w = 512
+view_h = 288
+bar_y = 344
+bar_h = 40
+half = 124
+second_x = 616
+play_y = 408
+play_h = 56
+
+// What can be clicked: 1 to 7 are the resolutions
+on_stretched = 10
+on_bars = 11
+on_smooth = 20
+on_sharp = 21
+on_play = 30
+
+inside <- (x:u64, y:u64, left:u64, up:u64, w:u64, h:u64) = x >= left and x < left + w and y >= up and y < up + h
+
+// Letters of the font: ASCII, and the times sign as the last one
+letter <- c:u8 -> n:u64 { c == 0x97 ? 95 ! c >= 32 and c < 127 ? c - 32 ! 0 -> n }
+
+#Pen(window:Window[dots]) {
+    width <- (font:u64, text) -> n:u64 {
+        +sum = 0
+        *c : text { ? c != 0xC3 { sum + steps[font * 96 + (c -> letter)] -> sum } }
+        (sum + 32) / 64 -> n
+    }
+    // The position is the start of the line the letters stand on
+    write <- (x:u64, y:u64, font:u64, color:u32, text) {
+        +at = x * 64
+        *c : text {
+            ? c == 0xC3 { next }
+            +g = font * 96 + (c -> letter)
+            +left = (at + 32) / 64 + lefts[g] - 64
+            +up = y + tops[g] - 64
+            +w:u64 = wides[g]
+            *row : highs[g] { *i : w {
+                    +much = alpha[starts[g] + row * w + i]
+                    ? much > 0 { (left + i, up + row, color, much) -> window.mix }
+            } }
+            at + steps[g] -> at
+        }
+    }
+    right <- (x:u64, y:u64, font:u64, color:u32, text) { (x - ((font, text) -> width), y, font, color, text) -> write }
+    middle <- (x:u64, w:u64, y:u64, font:u64, color:u32, text) { (x + (w - ((font, text) -> width)) / 2, y, font, color, text) -> write }
+    frame <- (x:u64, y:u64, w:u64, h:u64, color:u32) {
+        (x, y, w, 1, color) -> window.box
+        (x, y + h - 1, w, 1, color) -> window.box
+        (x, y, 1, h, color) -> window.box
+        (x + w - 1, y, 1, h, color) -> window.box
+    }
+    // Two choices next to each other, one of them is taken
+    pair <- (x:u64, first:text, second:text, taken:u64, over:u64, usable:bool) {
+        *i : 2 {
+            +left = x + i * half
+            +mine = taken == i
+            ? mine { (left, bar_y, half, bar_h, usable ? white ! edge) -> window.box }
+            ! ? over == i and usable { (left, bar_y, half, bar_h, lit) -> window.box }
+            +color:u32 = usable ? (mine ? black ! white) ! mine ? grey ! dark
+            (left, half, bar_y + 25, small, color, i == 0 ? first ! second) -> middle
+        }
+        (x, bar_y, half * 2, bar_h, usable ? grey ! edge) -> frame
+    }
+}
+
+// A ball on a floor, drawn with as few dots as the resolution has, 15 times bigger than they are
+#Scene(window:Window[dots]) {
+    dot <- (x:f64, y:f64) -> c:u32 {
+        // The sky is not black, so black bars can be seen
+        +light = 0.13
+        +bx = x
+        +by = y + 0.08
+        +far = bx * bx + by * by
+        ? far < 0.42 {
+            // The light comes from the upper left
+            +bz = (0.42 - far).root
+            (-0.52 * bx - 0.62 * by + 0.59 * bz) / 0.648 -> light
+            0.06 + 0.94 * ((light, 0.0) -> larger) -> light
+        }
+        ! ? y > 0.12 {
+            +depth = 1.0 / (y - 0.02)
+            +u = (x * depth * 1.3 + 100.0) -> u64
+            +v = (depth * 1.9 + 100.0) -> u64
+            (u + v) % 2 == 0 ? 0.62 ! 0.1 -> light
+            light * ((y - 0.12) * 1.5 + 0.12) -> light
+            // The shadow of the ball
+            +sx = x - 0.34
+            +sy = (y - 0.62) * 3.4
+            ? sx * sx + sy * sy < 0.5 { light * 0.25 -> light }
+        }
+        +n = (light * 255.0) -> u64
+        ? n > 255 { 255 -> n }
+        (n << 16 | n << 8 | n) -> u32 -> c
+    }
+    draw <- (w:u64, h:u64, bars:bool) {
+        (view_x, top_y, view_w, view_h, black) -> window.box
+        // Where the picture lies on the screen
+        +pw = view_w
+        ? bars { view_h * w / h -> pw }
+        ? pw > view_w { view_w -> pw }
+        +px = view_x + (view_w - pw) / 2
+        +cw = w / 15
+        +ch = h / 15
+        +tall = (w -> f64) / (h -> f64)
+        *row : ch {
+            +y0 = view_h * row / ch
+            +y1 = view_h * (row + 1) / ch
+            +y = ((row -> f64) + 0.5) / (ch -> f64) * 2.0 - 1.0
+            *i : cw {
+                +x0 = pw * i / cw
+                +x1 = pw * (i + 1) / cw
+                +x = (((i -> f64) + 0.5) / (cw -> f64) * 2.0 - 1.0) * tall
+                (px + x0, top_y + y0, x1 - x0, y1 - y0, (x, y) -> dot) -> window.box
+            }
+        }
+    }
+}
+
+#Main(linux) {
+    +errors = Out(linux @ 2)
+    +saved = Saved(linux)
+    +computer = Computer(linux)
+    -> computer.measure ! { }
+    +launch = Launch(linux)
+
+    // One number holds everything: resolution, 10 for black bars, 100 for sharp
+    +last = saved.load ! 2
+    +pick = last % 10
+    ? pick >= choices { 2 -> pick }
+    +bars = last / 10 % 10 == 1
+    +sharp = last / 100 % 10 == 1
+    +free = computer.free_mb ! 0
+    +swapped = computer.swap_mb ! 0
+    +status = 0
+    +over = 0
+    +play = false
+
+    +window = Window[dots](linux, wide, high)
+    ("Drunk", "drunk") -> window.open ! why {
+        "\(why)\nThe terminal version works without a desktop.\n" -> errors
+        !! 1
+    }
+    +pen = Pen(window)
+    +scene = Scene(window)
+
+    * {
+        +w = widths[pick]
+        +h = heights[pick]
+        +full = w == computer.w and h == computer.h
+        +same = w * computer.h == h * computer.w
+
+        (0, 0, wide, high, black) -> window.box
+        *i : choices {
+            +y = top_y + i * row_h
+            +mine = i == pick
+            ? mine { (list_x, y, list_w, row_h, white) -> window.box }
+            ! ? over == i + 1 { (list_x, y, list_w, row_h, lit) -> window.box }
+            +name = Line[16]()
+            "\(widths[i]) × \(heights[i])" -> name
+            (list_x + 14, y + 27, normal, mine ? black ! white, name.all) -> pen.write
+            +color:u32 = mine ? 0x5A5A5A ! grey
+            (list_x + 168, y + 26, small, color, (widths[i], heights[i]) -> shape) -> pen.write
+            -> name.clear
+            "\((widths[i], heights[i], computer.w, computer.h) -> share)%" -> name
+            (list_x + list_w - 14, y + 26, small, color, name.all) -> pen.right
+        }
+
+        (w, h, bars and not same) -> scene.draw
+        (view_x - 1, top_y - 1, view_w + 2, view_h + 2, edge) -> pen.frame
+
+        (view_x, "Stretched", "Black bars", bars ? 1 ! 0, over == on_stretched ? 0 ! over == on_bars ? 1 ! 2, not same) -> pen.pair
+        (second_x, "Smooth", "Sharp (FSR)", sharp ? 1 ! 0, over == on_smooth ? 0 ! over == on_sharp ? 1 ! 2, not full) -> pen.pair
+
+        (view_x, play_y, view_w, play_h, over == on_play ? 0xD0D0D0 ! white) -> window.box
+        (view_x, view_w, play_y + 36, big, black, "Play") -> pen.middle
+
+        +line = Line[24]()
+        "\(free / 1000).\(free % 1000 / 100) GB" -> line
+        (list_x + 14, bar_y + 17, small, grey, "Memory free") -> pen.write
+        (list_x + list_w - 14, bar_y + 17, small, white, line.all) -> pen.right
+        -> line.clear
+        "\(swapped / 1000).\(swapped % 1000 / 100) GB" -> line
+        (list_x + 14, bar_y + 41, small, grey, "In swap") -> pen.write
+        (list_x + list_w - 14, bar_y + 41, small, white, line.all) -> pen.right
+        ? status != 0 { (list_x + 14, play_y + 34, small, white, status -> problem) -> pen.write }
+        -> window.show
+
+        // Waits until something looks different
+        * {
+            +event = window.wait ! { !! }
+            +was = over
+            +before = pick * 4 + (bars ? 2 ! 0) + (sharp ? 1 ! 0)
+            ? event == closed { !! }
+            ? event == moved or event == pressed {
+                +x = window.x
+                +y = window.y
+                0 -> over
+                *i : choices { ? (x, y, list_x, top_y + i * row_h, list_w, row_h) -> inside { i + 1 -> over } }
+                ? not same {
+                    ? (x, y, view_x, bar_y, half, bar_h) -> inside { on_stretched -> over }
+                    ? (x, y, view_x + half, bar_y, half, bar_h) -> inside { on_bars -> over }
+                }
+                ? not full {
+                    ? (x, y, second_x, bar_y, half, bar_h) -> inside { on_smooth -> over }
+                    ? (x, y, second_x + half, bar_y, half, bar_h) -> inside { on_sharp -> over }
+                }
+                ? (x, y, view_x, play_y, view_w, play_h) -> inside { on_play -> over }
+                over != 0 -> window.show_hand
+            }
+            ? event == pressed {
+                ? over >= 1 and over <= choices { over - 1 -> pick }
+                ? over == on_stretched { false -> bars }
+                ? over == on_bars { true -> bars }
+                ? over == on_smooth { false -> sharp }
+                ? over == on_sharp { true -> sharp }
+                ? over == on_play { true -> play }
+            }
+            ? event == key {
+                +k = window.key_code
+                // Numbers of the keys on the keyboard: Esc, Enter, the other Enter, arrows, F
+                ? k == 1 { !! }
+                ? k == 28 or k == 96 { true -> play }
+                ? k == 103 and pick > 0 { pick - 1 -> pick }
+                ? k == 108 and pick + 1 < choices { pick + 1 -> pick }
+                ? k == 105 and not same { false -> bars }
+                ? k == 106 and not same { true -> bars }
+                ? k == 33 and not full { not sharp -> sharp }
+            }
+            ? play or over != was or before != pick * 4 + (bars ? 2 ! 0) + (sharp ? 1 ! 0) { leave }
+        }
+        ? play {
+            false -> play
+            pick + (bars ? 10 ! 0) + (sharp ? 100 ! 0) -> saved.save ! why { "your choice was not saved: \(why)\n" -> errors }
+            (widths[pick], heights[pick], computer.w, computer.h, bars, sharp) -> launch.go -> status
+            ? status == 0 { !! }
+        }
+    }
+}

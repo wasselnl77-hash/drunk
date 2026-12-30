@@ -1,0 +1,76 @@
+// The launcher for a terminal. main.coal is the one with a window.
+<- io { Out }
+<- os { Console, up, down, left_key, right_key, clicked }
+<- launch { Saved, Computer, Launch, problem, share, shape, widths, heights, choices }
+
+first_row = 4
+
+#Main(linux) {
+    +errors = Out(linux @ 2)
+    +console = Console(linux)
+    +saved = Saved(linux)
+    +computer = Computer(linux)
+    -> computer.measure ! { }
+
+    // One number holds everything: resolution, 10 for black bars, 100 for sharp
+    +last = saved.load ! 2
+    +pick = last % 10
+    ? pick >= choices { 2 -> pick }
+    +bars = last / 10 % 10 == 1
+    +sharp = last / 100 % 10 == 1
+    +play = false
+    +free = computer.free_mb ! 0
+
+    -> console.start
+    "\x1b[?25l" -> console
+    * {
+        "\x1b[H\x1b[2J" -> console
+        (2, 1) -> console.go
+        "\x1b[1mRoblox\x1b[0m   screen \(computer.w) x \(computer.h)   \(free) MB memory free" -> console
+        *i : choices {
+            (2, first_row - 1 + i) -> console.go
+            ? i == pick { "\x1b[7m" -> console }
+            " \(widths[i]:4) x \(heights[i]:-4)   \((widths[i], heights[i]) -> shape:-4)   \((widths[i], heights[i], computer.w, computer.h) -> share:3)% of the pixels " -> console
+            "\x1b[0m" -> console
+        }
+        (2, first_row + choices) -> console.go
+        " Shape     " -> console
+        bars ? " stretched  \x1b[7m black bars \x1b[0m" ! "\x1b[7m stretched \x1b[0m  black bars " -> console
+        (2, first_row + choices + 1) -> console.go
+        " Picture   " -> console
+        sharp ? " smooth  \x1b[7m sharp (FSR) \x1b[0m" ! "\x1b[7m smooth \x1b[0m  sharp (FSR) " -> console
+        (2, first_row + choices + 3) -> console.go
+        " up/down resolution   left/right shape   f picture" -> console
+        (2, first_row + choices + 4) -> console.go
+        " Enter plays   q quits" -> console
+        -> console.show
+
+        +k = console.key ! { leave }
+        ? k == 'q' or k == 0x1B { leave }
+        ? k == '\n' {
+            true -> play
+            leave
+        }
+        ? k == up and pick > 0 { pick - 1 -> pick }
+        ? k == down and pick + 1 < choices { pick + 1 -> pick }
+        ? k == left_key { false -> bars }
+        ? k == right_key { true -> bars }
+        ? k == 'f' { not sharp -> sharp }
+        ? k == clicked {
+            +y = console.click_y
+            ? y >= first_row - 1 and y < first_row - 1 + choices { y - (first_row - 1) -> pick }
+        }
+    }
+    -> console.stop
+    ? not play { !! }
+
+    pick + (bars ? 10 ! 0) + (sharp ? 100 ! 0) -> saved.save ! why { "your choice was not saved: \(why)\n" -> errors }
+
+    +launch = Launch(linux)
+    +status = (widths[pick], heights[pick], computer.w, computer.h, bars, sharp) -> launch.go
+    ? status != 0 {
+        status -> problem -> errors
+        "\n" -> errors
+        !! 1
+    }
+}
