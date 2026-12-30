@@ -7,6 +7,8 @@ resolution and stretches it over your whole screen, so a weak laptop gets more F
 
 ## Does it help?
 
+> On graphics 2, my flashlight in the Backrooms didn't even work. Now I play it on 10, at 59 FPS.
+
 It does when your graphics chip is what's slow. On my laptop (Ryzen 5 7520U, Radeon 610M, 7 GB of memory), at 960 × 540:
 
 | Game | Graphics level | FPS |
