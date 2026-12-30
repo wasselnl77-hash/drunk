@@ -1,0 +1,62 @@
+// Values that don't jump to where they should be, but swing there like on a spring.
+// (i, 5) -> m.pull lets number i swing to 5, (i, 5) -> m.jump puts it there at once.
+#Motion[size] {
+    +now:f64[size] = 0
+    +goal:f64[size] = 0
+    +speed:f64[size] = 0
+    // How hard the spring pulls, and how much it swings: 1 does not go too far, less does
+    +hard:f64[size] = 18
+    +calm:f64[size] = 1
+
+    kind <- (i:u64, pull:f64, rest:f64) {
+        pull -> hard[i]
+        rest -> calm[i]
+    }
+    at <- i:u64 -> x:f64 { now[i] -> x }
+    pull <- (i:u64, x:f64) { x -> goal[i] }
+    push <- (i:u64, x:f64) { speed[i] + x -> speed[i] }
+    jump <- (i:u64, x:f64) {
+        x -> now[i]
+        x -> goal[i]
+        0 -> speed[i]
+    }
+    settle <- { *i : size { (i, goal[i]) -> jump } }
+    // Lets some seconds pass and says whether something still moves
+    pass <- seconds:f64 -> moving:bool {
+        false -> moving
+        +steps = (seconds / 0.004 -> u64) + 1
+        +dt = seconds / (steps -> f64)
+        *i : size {
+            +far = goal[i] - now[i]
+            ? far == 0 and speed[i] == 0 { next }
+            // Close enough: a thousandth of what it is about, or of one
+            +near = 0.001 + 0.0005 * (goal[i] < 0 ? -goal[i] ! goal[i])
+            ? far < near and far > -near and speed[i] < near * 20 and speed[i] > -near * 20 {
+                goal[i] -> now[i]
+                0 -> speed[i]
+                next
+            }
+            true -> moving
+            *k : steps {
+                speed[i] + (hard[i] * hard[i] * (goal[i] - now[i]) - 2 * calm[i] * hard[i] * speed[i]) * dt -> speed[i]
+                now[i] + speed[i] * dt -> now[i]
+            }
+        }
+    }
+}
+
+test "swinging" {
+    +m = Motion[3]()
+    (1, 25.0, 0.6) -> m.kind
+    (0, 1.0) -> m.pull
+    (1, 100.0) -> m.pull
+    +most = 0.0
+    +rounds = 0
+    * 0.016 -> m.pass {
+        rounds + 1 -> rounds
+        ? m[1] > most { m[1] -> most }
+        must m[0] <= 1.001 and rounds < 100
+    }
+    must m[0] == 1 and m[1] == 100 and m[2] == 0
+    must most > 104 and most < 125
+}

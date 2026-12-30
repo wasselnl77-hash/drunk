@@ -1,0 +1,109 @@
+// A ball that rolls and bounces over a floor, drawn with as few dots as the resolution has, 15 times bigger than they are
+<- math { sin, cos, larger, smaller }
+<- window { Window }
+
+// Where a picture lies: its corner and its size
+Place = (x:f64, y:f64, w:f64, h:f64)
+
+whole <- x:f64 -> n:u64 { x < 0 ? 0 ! (x + 0.5) -> u64 -> n }
+
+#Scene[wide, high](window:Window[wide, high]) {
+    // All of this stays the same for one picture
+    +lean:f64 = 0
+    +across:f64 = 1
+    +sway:f64 = 0
+    +roll:f64 = 0
+    +unroll:f64 = 1
+    +forward:f64 = 0
+    +up:f64 = 0
+    +flat:f64 = 1
+    +big:f64 = 1
+
+    // Seconds since the start, how drunk the one who looks is, and how close the ball has come
+    at <- (t:f64, drunk:f64, close:f64) {
+        +angle = drunk * (0.13 * (t * 0.9 -> sin) + 0.05 * (t * 2.3 -> sin))
+        angle -> sin -> lean
+        angle -> cos -> across
+        drunk * 0.16 * (t * 0.7 + 1.0 -> sin) -> sway
+        t * 1.1 -> forward
+        -t * 1.9 -> sin -> roll
+        -t * 1.9 -> cos -> unroll
+        // One jump after the other, and flat for a moment when it lands
+        +jump = t * 2.6 -> sin
+        ? jump < 0 { -jump -> jump }
+        jump * 0.24 * (1 - close) -> up
+        1.0 - 0.13 * ((1.0 - jump * 4.0, 0.0) -> larger) -> flat
+        1.0 + close * close * 5.0 -> big
+    }
+    // How bright a point is, from -1 to 1 in height and a bit more in width
+    light <- (px:f64, py:f64) -> l:f64 {
+        +x = px * across - py * lean + sway
+        +y = px * lean + py * across
+        // The sky is not black, so black bars can be seen
+        0.13 -> l
+        // The ball stands on the same spot of the floor, also when it is flat
+        +bx = x * flat / big
+        +by = (y + 0.08 + up - (1.0 - flat) * 0.6) / flat / big
+        +far = bx * bx + by * by
+        ? far < 0.42 {
+            // The light comes from the upper left
+            +bz = (0.42 - far).root
+            0.06 + 0.94 * (((-0.52 * bx - 0.62 * by + 0.59 * bz) / 0.648, 0.0) -> larger) -> l
+            // Half of its eighths are darker, that shows how it rolls
+            +tx = bx * 0.92 + by * 0.39
+            +ty = by * 0.92 - bx * 0.39
+            +ry = ty * unroll - bz * roll
+            +rz = ty * roll + bz * unroll
+            ? (tx > 0) != ((ry > 0) != (rz > 0)) { l * 0.42 -> l }
+        }
+        ! ? y > 0.12 {
+            +depth = 1.0 / (y - 0.02)
+            +u = (x * depth * 1.3 + 100.0) -> u64
+            +v = (depth * 1.9 + 100.0 + forward) -> u64
+            // Far away the fields are smaller than a dot, so they melt into one grey instead of flickering
+            +clear = (1.0, (y - 0.12) * 4.5) -> smaller
+            0.36 + ((u + v) % 2 == 0 ? 0.26 ! -0.26) * clear -> l
+            l * ((y - 0.12) * 1.5 + 0.12) -> l
+            // The shadow of the ball gets smaller when it jumps
+            +size = 0.5 * (1.0 - up * 1.6)
+            +sx = x - 0.34 - up * 0.5
+            +sy = (y - 0.62) * 3.4
+            ? sx * sx + sy * sy < size { l * 0.25 -> l }
+        }
+    }
+    // `game` is where the picture of the game lies, `view` the part of the window it may be seen in.
+    // `double` is how far apart somebody drunk sees everything, `shade` 1 as bright as it is and 0 black.
+    draw <- (w:f64, h:f64, game:Place, view:Place, double:f64, shade:f64) {
+        +left = view.x -> whole
+        +top = view.y -> whole
+        +right = view.x + view.w -> whole
+        +bottom = view.y + view.h -> whole
+        (left, top, right - left, bottom - top, 0x000000) -> window.box
+        +cw = (w / 15 + 0.5) -> u64
+        +ch = (h / 15 + 0.5) -> u64
+        ? cw < 2 or ch < 2 or shade <= 0 { done }
+        +tall = w / h
+        +two = double > 0.004
+        *row : ch {
+            +y0 = game.y + game.h * (row -> f64) / (ch -> f64) -> whole
+            +y1 = game.y + game.h * (row + 1 -> f64) / (ch -> f64) -> whole
+            ? y0 < top { top -> y0 }
+            ? y1 > bottom { bottom -> y1 }
+            ? y1 <= y0 { next }
+            +y = ((row -> f64) + 0.5) / (ch -> f64) * 2.0 - 1.0
+            *i : cw {
+                +x0 = game.x + game.w * (i -> f64) / (cw -> f64) -> whole
+                +x1 = game.x + game.w * (i + 1 -> f64) / (cw -> f64) -> whole
+                ? x0 < left { left -> x0 }
+                ? x1 > right { right -> x1 }
+                ? x1 <= x0 { next }
+                +x = (((i -> f64) + 0.5) / (cw -> f64) * 2.0 - 1.0) * tall
+                +l = 0.0
+                ? two { ((x - double, y) -> light) * 0.5 + ((x + double, y) -> light) * 0.5 -> l }
+                ! { (x, y) -> light -> l }
+                +n = ((l * shade, 1.0) -> smaller) * 255.0 -> u64
+                (x0, y0, x1 - x0, y1 - y0, (n << 16 | n << 8 | n) -> u32) -> window.box
+            }
+        }
+    }
+}

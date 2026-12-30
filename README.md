@@ -3,7 +3,7 @@
 A launcher for [Sober](https://sober.vinegarhq.org), the way to play Roblox on Linux. It runs Roblox at a lower
 resolution and stretches it over your whole screen, so a weak laptop gets more FPS.
 
-![The Drunk window at 960 × 540: seven resolutions, a preview, and a Play button](docs/drunk.png)
+![Drunk in use: the preview gets coarser with every resolution, the ball gets stretched, and Play zooms into it](docs/drunk.gif)
 
 ## Does it help?
 
@@ -34,8 +34,8 @@ If Flatpak asks for a version of gamescope, take the newest one.
 Then get the [newest release](https://github.com/wasselnl77-hash/drunk/releases/latest), and:
 
 ```
-tar xf drunk-0.1-linux-x86_64.tar.gz
-cd drunk-0.1
+tar xf drunk-0.2-linux-x86_64.tar.gz
+cd drunk-0.2
 ./install.sh
 ```
 
@@ -43,44 +43,49 @@ Drunk is in your app menu now. `./install.sh --remove` takes it away again.
 
 ## What it does
 
-- Seven resolutions, from 1920 × 1080 down to 640 × 480
-- Stretched, or black bars, when the shape is not the one of your screen
-- Smooth, or sharp with FSR
-- The preview gets as coarse and as wide as the game will be
-- Full processor power while Roblox runs, if your system has `powerprofilesctl`. The old power mode comes back by itself
-- It closes when Roblox starts, so it takes nothing away from the game
+- Up to ten resolutions, from your screen's own down to 480 × 270
+- **Shape:** stretched, black bars, or zoomed so it fills the screen and loses its edges
+- **Picture:** smooth, sharp with FSR, or clean blocks of pixels. You choose how much FSR sharpens
+- **FPS limit:** 60 or 30, for games that jump around. gamescope rounds it to what fits your screen
+- **Power:** full processor power while Roblox runs, if your system has `powerprofilesctl`. The old power mode comes back
+  by itself
+- The preview gets as coarse and as wide as the game will be. The lower the resolution, the drunker the camera
+- It closes when Roblox starts, so it takes nothing away from the game. Everything you chose is there again next time
 
 | Key | |
 |---|---|
 | up, down | resolution |
-| left, right | stretched or black bars |
-| F | smooth or sharp |
+| left, right | shape |
+| F | picture |
+| +, - | sharpness |
+| L | FPS limit |
+| P | power |
+| M, or a click on the preview | hold the ball still |
 | Enter | play |
 | Esc | close |
 
 `drunk-terminal` is the same thing for a terminal.
 
-![1024 × 768 or 800 × 600 stretched: the ball in the preview gets wide](docs/stretched.png)
-
 ## How it is made
 
-In [Coal](https://github.com/wasselnl77-hash/coal), my own language. There is no toolkit and no C library in it. It talks to
-the desktop over the Wayland socket and draws every dot itself. The program is about 90 KB and uses 1.9 MB of memory.
+In [Coal](https://github.com/wasselnl77-hash/coal), my own language. There is no toolkit and no C library in it. Coal's
+`window` module talks to the desktop over the Wayland socket and draws every dot. The program is about 280 KB and uses
+2.6 MB of memory. The animation takes about 8% of one processor core on my laptop, and stops when you leave it alone.
 
 | File | |
 |---|---|
 | `main.coal` | the window |
-| `wayland.coal` | windows, mouse and keyboard for any Coal program |
-| `launch.coal` | the resolutions and the start of Sober |
+| `scene.coal` | the ball |
+| `motion.coal` | the springs behind everything that moves |
+| `launch.coal` | the resolutions, the options and the start of Sober |
 | `terminal.coal` | the terminal version |
-| `font.coal` | the letters, made by `tools/make_font.py` |
 
-With Coal installed, `./build.sh` builds it.
+With Coal 0.4 or newer installed, `./build.sh` builds it.
 
 ## Good to know
 
 - It was only tested on one laptop with KDE Plasma. If it doesn't work on yours, open an issue.
-- The 1920 × 1080 entry starts Sober without gamescope when that is your screen's own resolution.
+- Your screen's own resolution starts Sober without gamescope, unless you set an FPS limit.
 - Close Sober before you change the resolution.
 - Drunk doesn't change Roblox or Sober, it only starts them. It has nothing to do with Roblox Corporation or the makers of Sober.
 - An AI wrote most of the code. I decided what it should be, and tested it by playing.
